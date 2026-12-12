@@ -69,12 +69,11 @@ if not API_KEY:
         "  YOUTUBE_API_KEY=YOUR_KEY_HERE"
     )
 
-# Path to the Excel lexicon (one level above this script)
-LEXICON_EXCEL = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)),
-    "..",
-    "Lexical_rev_Mixed_Marathi_English.xlsx",
-)
+# Path to the Excel lexicon (looks in current directory first, then parent)
+_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+_local_excel = os.path.join(_SCRIPT_DIR, "Lexical_rev_Mixed_Marathi_English.xlsx")
+_parent_excel = os.path.join(_SCRIPT_DIR, "..", "Lexical_rev_Mixed_Marathi_English.xlsx")
+LEXICON_EXCEL = _local_excel if os.path.exists(_local_excel) else _parent_excel
 LEXICON_SHEET = "Filtered_Lexicon"
 
 OUTPUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "output")
@@ -88,15 +87,15 @@ os.makedirs(OUTPUT_DIR, exist_ok=True)
 MAX_VIDEOS_PER_QUERY = 50
 
 # Max comments to read per video (paginated, no API hard limit)
-MAX_COMMENTS_PER_VIDEO = 500
+MAX_COMMENTS_PER_VIDEO = 800
 
 # Max matched comments to keep per video (no cap — take everything)
-MAX_CANDIDATES_PER_VIDEO = 500
+MAX_CANDIDATES_PER_VIDEO = 800
 
 # Allow channels to contribute many videos for diversity
 MAX_VIDEOS_PER_CHANNEL = 50
 
-# Target ceiling — set well above 25 000 to ensure we reach it
+# Target ceiling — set to 30 000 overall
 MAX_TOTAL_CANDIDATES = 30000
 
 # Whether to collect reply comments (costs extra API quota)
@@ -122,6 +121,35 @@ CATEGORY_PRIORITY = {"HATE": 0, "OFFN": 1, "PRFN": 2}
 # here — lexicon filtering is applied to the comments instead.
 
 DISCOVERY_QUERIES = [
+    # --- High Engagement & Trending Marathi Topics (Fastest yield) ---
+    "मनोज जरांगे पाटील भाषण",
+    "मराठा आरक्षण वाद",
+    "संजय राऊत पत्रकार परिषद वाद",
+    "देवेंद्र फडणवीस भाषण वाद",
+    "एकनाथ शिंदे भाषण वाद",
+    "उद्धव ठाकरे भाषण वाद",
+    "राज ठाकरे भाषण वाद",
+    "महाराष्ट्र विधानसभा निवडणूक वाद",
+    "महायुती महाविकास आघाडी वाद",
+    "छगन भुजबळ मराठा आरक्षण",
+    "बिग बॉस मराठी वाद",
+    "मराठी पॉडकास्ट वाद",
+    "पुणे पोर्श अपघात बातमी",
+    "बदलापूर आंदोलन बातमी",
+    "TV9 Marathi live",
+    "ABP Majha live",
+    "Saam TV live",
+    "Zee 24 Taas live",
+    "Lokmat Marathi live",
+    "मराठी राजकीय वाद debate",
+    "मराठी वादग्रस्त वक्तव्य",
+    "मराठी रोस्ट व्हिडिओ",
+    "Manoj Jarange Patil speech",
+    "Sanjay Raut press conference",
+    "Maharashtra election debate Marathi",
+    "Bigg Boss Marathi season 5",
+    "Marathi live debate",
+
     # --- News (broad) ---
     "Marathi news",
     "Marathi breaking news",
@@ -253,11 +281,11 @@ def _validate_api_key():
         ).execute()
         print(f"API key validated OK (key: {API_KEY[:12]}...)")
     except HttpError as e:
-        if e.resp.status == 429:
+        if e.resp.status == 429 or (e.resp.status == 403 and "quota" in str(e).lower()):
             raise SystemExit(
                 "\n[QUOTA EXHAUSTED] This API key has no quota left today.\n"
                 "Quota resets at midnight Pacific Time (~6:30 AM IST).\n"
-                "Add a fresh key to prototype_3/.env as:\n"
+                "Add a fresh key to .env as:\n"
                 "  YOUTUBE_API_KEY=YOUR_NEW_KEY"
             )
         elif e.resp.status in (400, 403):
@@ -267,7 +295,7 @@ def _validate_api_key():
                 "  1. Go to https://console.cloud.google.com\n"
                 "  2. Create a new project and enable YouTube Data API v3\n"
                 "  3. Create an API key under Credentials\n"
-                "  4. Paste it in prototype_3/.env as:\n"
+                "  4. Paste it in .env as:\n"
                 "       YOUTUBE_API_KEY=YOUR_KEY_HERE"
             )
         else:
@@ -405,34 +433,42 @@ class QuotaExceededError(Exception):
 def search_videos(query):
     """Search YouTube for videos matching a discovery query.
 
-    Raises QuotaExceededError on HTTP 429 so the caller can
+    Raises QuotaExceededError on HTTP 429 or quota 403 so the caller can
     stop cleanly and save whatever has been collected so far.
     """
-    try:
-        response = (
-            youtube.search()
-            .list(
-                part="snippet",
-                q=query,
-                type="video",
-                maxResults=MAX_VIDEOS_PER_QUERY,
-                regionCode=REGION_CODE,
-                relevanceLanguage=RELEVANCE_LANGUAGE,
-                order="relevance",
+    for retry in range(5):
+        try:
+            response = (
+                youtube.search()
+                .list(
+                    part="snippet",
+                    q=query,
+                    type="video",
+                    maxResults=MAX_VIDEOS_PER_QUERY,
+                    regionCode=REGION_CODE,
+                    relevanceLanguage=RELEVANCE_LANGUAGE,
+                    order="relevance",
+                )
+                .execute()
             )
-            .execute()
-        )
-        time.sleep(SLEEP_BETWEEN_REQUESTS)
-        return response.get("items", [])
-    except HttpError as e:
-        if e.resp.status == 429:
-            raise QuotaExceededError(
-                "Daily YouTube Search quota exhausted. "
-                "Quota resets at midnight Pacific Time (~6:30 AM IST). "
-                "Saving collected data and stopping."
-            ) from e
-        print(f"  [ERROR] Video search failed for '{query}': {e}")
-        return []
+            time.sleep(SLEEP_BETWEEN_REQUESTS)
+            return response.get("items", [])
+        except HttpError as e:
+            if e.resp.status == 429 or (e.resp.status == 403 and "quota" in str(e).lower()):
+                raise QuotaExceededError(
+                    "Daily YouTube Search quota exhausted. "
+                    "Quota resets at midnight Pacific Time (~6:30 AM IST). "
+                    "Saving collected data and stopping."
+                ) from e
+            print(f"  [ERROR] Video search failed for '{query}': {e}")
+            return []
+        except Exception as net_err:
+            if retry < 4:
+                time.sleep(2.0 * (retry + 1))
+                continue
+            print(f"  [NETWORK ERROR] Video search failed for '{query}': {net_err}")
+            return []
+    return []
 
 
 def get_comments(video_id):
@@ -441,25 +477,44 @@ def get_comments(video_id):
     next_page_token = None
 
     while len(comments) < MAX_COMMENTS_PER_VIDEO:
-        try:
-            response = (
-                youtube.commentThreads()
-                .list(
-                    part="snippet,replies",
-                    videoId=video_id,
-                    maxResults=min(100, MAX_COMMENTS_PER_VIDEO - len(comments)),
-                    pageToken=next_page_token,
-                    textFormat="plainText",
+        response = None
+        for retry in range(5):
+            try:
+                response = (
+                    youtube.commentThreads()
+                    .list(
+                        part="snippet,replies",
+                        videoId=video_id,
+                        maxResults=min(100, MAX_COMMENTS_PER_VIDEO - len(comments)),
+                        pageToken=next_page_token,
+                        textFormat="plainText",
+                    )
+                    .execute()
                 )
-                .execute()
-            )
-            time.sleep(SLEEP_BETWEEN_REQUESTS)
-        except HttpError as e:
-            # commentsDisabled is expected — skip silently
-            if "commentsDisabled" in str(e):
+                time.sleep(SLEEP_BETWEEN_REQUESTS)
                 break
-            # Any other error: warn and move on
-            print(f"  [WARNING] Could not fetch comments for {video_id}: {e}")
+            except HttpError as e:
+                # commentsDisabled is expected — skip silently
+                if "commentsDisabled" in str(e):
+                    response = None
+                    break
+                if e.resp.status == 429 or (e.resp.status == 403 and "quota" in str(e).lower()):
+                    raise QuotaExceededError(
+                        f"Daily YouTube quota exhausted during comment fetch: {e}"
+                    ) from e
+                # Any other error: warn and move on
+                print(f"  [WARNING] Could not fetch comments for {video_id}: {e}")
+                response = None
+                break
+            except Exception as net_err:
+                if retry < 4:
+                    time.sleep(2.0 * (retry + 1))
+                    continue
+                print(f"  [NETWORK ERROR] Could not fetch comments for {video_id}: {net_err}")
+                response = None
+                break
+
+        if not response:
             break
 
         for item in response.get("items", []):
@@ -505,6 +560,76 @@ def get_comments(video_id):
 # ============================================================
 
 
+def safe_to_csv(df, path, retries=6, delay=0.5):
+    """Safely write DataFrame to CSV on Windows, retrying on transient file locks."""
+    temp_path = f"{path}.tmp.{os.getpid()}"
+    for attempt in range(retries):
+        try:
+            df.to_csv(temp_path, index=False, encoding="utf-8-sig")
+            if os.path.exists(path):
+                try:
+                    os.replace(temp_path, path)
+                except OSError:
+                    time.sleep(delay)
+                    os.replace(temp_path, path)
+            else:
+                os.rename(temp_path, path)
+            return
+        except (PermissionError, OSError) as e:
+            if attempt < retries - 1:
+                time.sleep(delay * (attempt + 1))
+            else:
+                fallback_path = path.replace(".csv", f"_{int(time.time())}.csv")
+                try:
+                    df.to_csv(fallback_path, index=False, encoding="utf-8-sig")
+                    print(f"  [WARN] Saved to fallback {fallback_path} due to file lock: {e}")
+                except Exception as ex:
+                    print(f"  [ERROR] Fallback write failed: {ex}")
+                return
+
+
+def _save_and_combine(existing_rows, new_comment_rows, comments_path, new_batch_path, stop_reason=""):
+    print()
+    print("=" * 70)
+    print("SAVING AND COMBINING DATASETS")
+    print("=" * 70)
+
+    # 1. Save new batch if any
+    if new_comment_rows:
+        batch_df = pd.DataFrame(new_comment_rows)
+        safe_to_csv(batch_df, new_batch_path)
+        print(f"New batch saved: {len(batch_df)} comments in {new_batch_path}")
+
+    # 2. Combine existing baseline + newly collected
+    all_rows = existing_rows + new_comment_rows
+    combined_df = pd.DataFrame(all_rows)
+    # Deduplicate by comment_text while preserving first occurrence
+    combined_df = combined_df.drop_duplicates(subset=["comment_text"])
+    safe_to_csv(combined_df, comments_path)
+
+    print(f"Combined file saved: {len(combined_df)} comments in {comments_path}")
+    print()
+    print("=" * 70)
+    print("FINAL SUMMARY REPORT")
+    print("=" * 70)
+    if stop_reason:
+        print(f"Status           : {stop_reason}")
+    print(f"Baseline count   : {len(existing_rows)}")
+    print(f"Newly collected  : {len(new_comment_rows)}")
+    print(f"Combined Total   : {len(combined_df)}")
+    print()
+    print("Category Breakdown (Combined):")
+    final_cat_counts = combined_df["category"].value_counts().to_dict()
+    for cat in ["HATE", "OFFN", "PRFN"]:
+        print(f"  {cat:6s}: {final_cat_counts.get(cat, 0)}")
+    print("=" * 70)
+    print()
+    print("IMPORTANT:")
+    print("  Category labels (HATE / OFFN / PRFN) are based on lexicon matching.")
+    print("  These are CANDIDATE comments — human annotation is required")
+    print("  before using this data for model training.")
+
+
 def main():
     print("=" * 70)
     print("PROTOTYPE 3 — CATEGORY-AWARE MARATHI COMMENT COLLECTOR")
@@ -526,39 +651,101 @@ def main():
         print(f"  {cat}: {category_counts[cat]} terms")
     print()
 
-    # --- Collection state ---
-    comment_rows = []
+    # --- Prepare file paths & backup ---
+    comments_path = os.path.join(OUTPUT_DIR, "comments_by_category.csv")
+    backup_path = os.path.join(OUTPUT_DIR, "comments_by_category_original_17k.csv")
+    new_batch_path = os.path.join(OUTPUT_DIR, "comments_new_batch.csv")
 
+    # Guard: Ensure permanent backup of original 17k file exists
+    if os.path.exists(comments_path) and not os.path.exists(backup_path):
+        import shutil
+        shutil.copy2(comments_path, backup_path)
+        print(f"[BACKUP] Preserved original dataset backup to:\n  {backup_path}\n")
+
+    # --- Load existing comments for deduplication and continuity ---
+    existing_rows = []
     seen_hashes = set()
-    channel_video_count = defaultdict(int)
-    total_candidates = 0
     collected_by_category = defaultdict(int)
 
+    # Load baseline from backup or comments_path
+    source_existing = backup_path if os.path.exists(backup_path) else comments_path
+    if os.path.exists(source_existing):
+        print(f"Loading existing baseline comments from: {os.path.basename(source_existing)}")
+        existing_df = pd.read_csv(source_existing, encoding="utf-8-sig")
+        for _, r in existing_df.iterrows():
+            t = str(r["comment_text"]) if pd.notna(r["comment_text"]) else ""
+            c = str(r["category"]) if pd.notna(r["category"]) else "OFFN"
+            if t.strip():
+                h = _comment_hash(t)
+                if h not in seen_hashes:
+                    seen_hashes.add(h)
+                    existing_rows.append({"comment_text": t, "category": c})
+                    collected_by_category[c] += 1
+        print(f"Loaded {len(existing_rows)} baseline unique comments.")
+
+    # Also load any previously collected new batch if continuing
+    new_comment_rows = []
+    if os.path.exists(new_batch_path):
+        print(f"Loading previously collected new batch from: {os.path.basename(new_batch_path)}")
+        batch_df = pd.read_csv(new_batch_path, encoding="utf-8-sig")
+        for _, r in batch_df.iterrows():
+            t = str(r["comment_text"]) if pd.notna(r["comment_text"]) else ""
+            c = str(r["category"]) if pd.notna(r["category"]) else "OFFN"
+            if t.strip():
+                h = _comment_hash(t)
+                if h not in seen_hashes:
+                    seen_hashes.add(h)
+                    new_comment_rows.append({"comment_text": t, "category": c})
+                    collected_by_category[c] += 1
+        print(f"Loaded {len(new_comment_rows)} comments from existing batch file.")
+
+    total_candidates = len(existing_rows) + len(new_comment_rows)
+    print(f"\nCurrent total comments: {total_candidates} (Target: {MAX_TOTAL_CANDIDATES})")
+    print("Current category distribution:")
+    for cat in ["HATE", "OFFN", "PRFN"]:
+        print(f"  {cat:6s}: {collected_by_category[cat]}")
+
+    if total_candidates >= MAX_TOTAL_CANDIDATES:
+        print(f"\n[TARGET REACHED] Already have {total_candidates} comments (target: {MAX_TOTAL_CANDIDATES}).")
+        _save_and_combine(existing_rows, new_comment_rows, comments_path, new_batch_path, stop_reason="Target already reached")
+        return
+
     # --- Discovery loop ---
-    quota_hit = False
+    channel_video_count = defaultdict(int)
+    seen_videos = set()
+    stop_reason = "Completed all queries"
+
+    def flush_batch():
+        if new_comment_rows:
+            batch_df = pd.DataFrame(new_comment_rows)
+            safe_to_csv(batch_df, new_batch_path)
+
     try:
         for query in DISCOVERY_QUERIES:
             if total_candidates >= MAX_TOTAL_CANDIDATES:
-                print("\n[STOP] Global candidate ceiling reached.")
+                stop_reason = f"Target ceiling ({MAX_TOTAL_CANDIDATES}) reached"
                 break
 
             print()
             print("=" * 70)
-            print(f"QUERY: {query}")
+            print(f"QUERY: {query}  |  Current total: {total_candidates}/{MAX_TOTAL_CANDIDATES}")
             print("=" * 70)
 
-            videos = search_videos(query)   # raises QuotaExceededError on 429
+            videos = search_videos(query)
             print(f"Videos found: {len(videos)}")
 
             query_candidates = 0
 
             for video in videos:
                 if total_candidates >= MAX_TOTAL_CANDIDATES:
+                    stop_reason = f"Target ceiling ({MAX_TOTAL_CANDIDATES}) reached"
                     break
 
                 vid_id = video["id"].get("videoId")
-                if not vid_id:
-                    continue   # skip channels/playlists in search results
+                if not vid_id or vid_id in seen_videos:
+                    continue
+                seen_videos.add(vid_id)
+
                 snippet = video["snippet"]
                 channel_id = snippet.get("channelId", "")
                 channel_title = snippet.get("channelTitle", "")
@@ -576,7 +763,6 @@ def main():
                 comments = get_comments(vid_id)
                 print(f"  Comments fetched: {len(comments)}")
 
-                # Match and categorize comments
                 video_candidate_count = 0
 
                 for comment in comments:
@@ -586,7 +772,7 @@ def main():
                         break
 
                     text = comment["comment_text"]
-                    if not text.strip():
+                    if not text or not text.strip():
                         continue
 
                     h = _comment_hash(text)
@@ -595,12 +781,12 @@ def main():
 
                     matches = find_matches(text, lexicon)
                     if not matches:
-                        continue   # No offensive term found — skip
+                        continue
 
                     seen_hashes.add(h)
                     cat = primary_category(matches)
 
-                    comment_rows.append(
+                    new_comment_rows.append(
                         {
                             "comment_text": text,
                             "category":     cat,   # HATE / OFFN / PRFN
@@ -614,44 +800,21 @@ def main():
 
                 print(f"  Matched this video: {video_candidate_count}  |  Total so far: {total_candidates}")
 
+                # Save new batch progress after each video that matched comments
+                if video_candidate_count > 0:
+                    flush_batch()
+
     except QuotaExceededError as qe:
-        quota_hit = True
+        stop_reason = f"Quota exhausted ({qe})"
         print()
         print("=" * 70)
         print(f"[QUOTA EXHAUSTED] {qe}")
         print("=" * 70)
-
-    # --- Save output ---
-    print()
-    print("=" * 70)
-    print("SAVING OUTPUT FILES")
-    print("=" * 70)
-
-    comments_df = pd.DataFrame(comment_rows)   # columns: comment_text, category
-
-    comments_path = os.path.join(OUTPUT_DIR, "comments_by_category.csv")
-
-    # utf-8-sig so Excel opens Devanagari correctly
-    comments_df.to_csv(comments_path, index=False, encoding="utf-8-sig")
-
-    # --- Final report ---
-    print()
-    print("=" * 70)
-    print("COLLECTION COMPLETE")
-    print("=" * 70)
-    print(f"Total comments   : {len(comments_df)}")
-    print()
-    print("Comments by category:")
-    for cat in ["HATE", "OFFN", "PRFN"]:
-        print(f"  {cat:6s}: {collected_by_category.get(cat, 0)}")
-    print()
-    print("File saved:")
-    print(f"  {comments_path}")
-    print()
-    print("IMPORTANT:")
-    print("  Category labels (HATE / OFFN / PRFN) are based on lexicon matching.")
-    print("  These are CANDIDATE comments — human annotation is required")
-    print("  before using this data for model training.")
+    except KeyboardInterrupt:
+        stop_reason = "Interrupted by user"
+        print("\n[INTERRUPTED] User cancelled. Saving all collected data...")
+    finally:
+        _save_and_combine(existing_rows, new_comment_rows, comments_path, new_batch_path, stop_reason=stop_reason)
 
 
 # ============================================================

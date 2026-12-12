@@ -1,0 +1,13 @@
+# Environment / API secrets
+.env
+
+# Dataset outputs (hosted on Kaggle)
+output/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Excel temporary lock files
+~$*.xlsx
